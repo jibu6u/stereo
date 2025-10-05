@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Stereo Fusion Lab — PC & Oculus (WebXR + Precise Auto Fusion) — v5</title>
+  <style>
+    :root { --bg:#0b0f14; --panel:#0f141b; --panel2:#0f1822; --line:#1b2836; --fg:#e6eef6; }
+    html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,Segoe UI,Arial,sans-serif}
+    #app{position:fixed;inset:0;display:grid;grid-template-rows:auto 1fr}
+    header{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:10px 12px;border-bottom:1px solid var(--line);background:var(--panel)}
+    header h1{font-size:14px;margin:0;opacity:.9}
+    .panel{display:flex;gap:10px;flex-wrap:wrap}
+    .control{display:flex;align-items:center;gap:8px;background:var(--panel2);border:1px solid var(--line);padding:6px 8px;border-radius:10px}
+    .control label{font-size:12px;opacity:.9}
+    .btn{cursor:pointer;padding:6px 10px;border-radius:10px;border:1px solid #203041;background:#122132;color:#d6e6ff;font-size:12px}
+    .btn:hover{filter:brightness(1.07)}
+    #main{position:relative;display:grid;grid-template-columns:300px 1fr}
+    #leftCol{border-right:1px solid var(--line);background:#0b1219}
+    #viewer{position:relative}
+    #canvasWrap{position:absolute;inset:0}
+    .hint{font-size:12px;opacity:.75}
+    .drop{display:grid;place-items:center;gap:8px;margin:10px;border:1px dashed #2b3c50;border-radius:12px;padding:12px;background:#0a1420}
+    .drop.drag{outline:2px solid #3c8bf5}
+    .drop p{margin:0;font-size:12px;opacity:.95}
+    .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 10px}
+    #sbsStatus{font-size:12px;opacity:.8}
+    .tiny{font-size:11px;opacity:.8}
+    #diag{margin-left:auto; background:#0b1622; border:1px solid #203041; border-radius:10px; padding:6px 10px; font-size:12px; display:flex; gap:10px; align-items:center}
+    .pill{ padding:2px 8px; border-radius:999px; border:1px solid #29425e; background:#102031 }
+    .ok{ color:#7be07b; border-color:#2c553a; background:#0f1f14 }
+    .warn{ color:#ffd37b; border-color:#5a4a24; background:#1f160b }
+    .err{ color:#ff8e8e; border-color:#5b2a2a; background:#1f0f0f }
+    #fallbackOverlay{position:fixed; inset:0; background:rgba(7,10,15,.9); display:none; z-index:9999}
+    #fallbackOverlay .inner{position:absolute; inset:40px; border:1px solid #243449; border-radius:12px; background:#0f141b; display:flex; flex-direction:column}
+    #fallbackOverlay header{padding:8px 10px; background:#0f141b; border-bottom:1px solid #1b2836; display:flex; gap:10px; align-items:center}
+    #fallbackOverlay canvas{flex:1; display:block}
+    #closeFallback{margin-left:auto}
+    #consoleBox{position:fixed;left:12px;bottom:12px;right:12px;max-height:34vh;overflow:auto;background:#0f141b;border:1px solid #203041;border-radius:10px;padding:8px 10px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;display:none}
+    #consoleBox h3{margin:0 0 6px 0;font-size:12px;opacity:.9}
+    #consoleBox pre{white-space:pre-wrap;margin:0}
+  </style>
+
+  <!-- Import map so bare specifiers ("three") resolve. Swap to local files if offline. -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>Stereo Fusion Lab — 좌·우 이미지 업로드 → 정밀 융합 → PC & Oculus</h1>
+    <div class="panel">
+      <div class="control">
+        <label>수평 보정(px): <span id="hVal">0</span></label>
+        <input id="hShift" type="range" min="-800" max="800" value="0" step="1" />
+      </div>
+      <div class="control">
+        <label>수직 보정(px): <span id="vVal">0</span></label>
+        <input id="vShift" type="range" min="-200" max="200" value="0" step="1" />
+      </div>
+      <div class="control">
+        <button id="btnHMinus10" class="btn">H −10</button>
+        <button id="btnHMinus1" class="btn">H −1</button>
+        <button id="btnHPlus1" class="btn">H +1</button>
+        <button id="btnHPlus10" class="btn">H +10</button>
+      </div>
+      <div class="control">
+        <button id="btnVMinus10" class="btn">V −10</button>
+        <button id="btnVMinus1" class="btn">V −1</button>
+        <button id="btnVPlus1" class="btn">V +1</button>
+        <button id="btnVPlus10" class="btn">V +10</button>
+      </div>
+      <div class="control">
+        <label>확대:</label>
+        <select id="zoomSel" class="btn">
+          <option value="1">100%</option>
+          <option value="2">200%</option>
+          <option value="4">400%</option>
+        </select>
+      </div>
+      <div class="control">
+        <label>가상 IPD(m): <span id="ipdVal">0.064</span></label>
+        <input id="ipd" type="range" min="0.040" max="0.080" step="0.001" value="0.064" />
+      </div>
+      <div class="control">
+        <label><input id="keyBlack" type="checkbox"/> 검은 배경 키잉</label>
+      </div>
+      <button id="btnAutoFuse" class="btn">자동 수평/수직 융합 (가속)</button> <span id="fuseProgress" class="hint"></span>
+      <button id="btnOpenFused" class="btn">융합 미리보기 창 열기</button>
+      <button id="btnToggleSBS" class="btn">PC 나란히 미리보기 켜기</button>
+      <button id="btnRunTests" class="btn">진단(Tests) 실행</button>
+      <span id="sbsStatus" class="hint">(오큘러스에서는 Enter VR 버튼으로 양안 분리 표시)</span>
+    </div>
+    <div id="diag" class="panel" aria-live="polite">
+      <span id="d_vrbtn" class="pill">VRButton: …</span>
+      <span id="d_webxr" class="pill">WebXR: …</span>
+      <span id="d_vr" class="pill">immersive-vr: …</span>
+      <span id="d_layers" class="pill">layers L/R: …</span>
+      <span id="d_popup" class="pill">popup: …</span>
+    </div>
+  </header>
+
+  <div id="main">
+    <div id="leftCol">
+      <div class="row"><strong>1) 좌·우 퍼즐 이미지 업로드</strong></div>
+      <div id="dropL" class="drop">
+        <p>좌안 이미지 드래그 앤 드롭</p>
+        <input id="fileL" type="file" accept="image/*" />
+      </div>
+      <div id="dropR" class="drop">
+        <p>우안 이미지 드래그 앤 드롭</p>
+        <input id="fileR" type="file" accept="image/*" />
+      </div>
+      <div class="row"><strong>2) 오큘러스 테스트</strong></div>
+      <div class="row">
+        <button id="btnEnterVR" class="btn">Enter VR (Oculus)</button>
+      </div>
+      <div class="row tiny">※ VR 모드: 좌안 전용 레이어(1)에 좌 이미지, 우안 전용 레이어(2)에 우 이미지가 표시됩니다. 수평/수직 보정 및 자동 융합 결과 반영.</div>
+    </div>
+
+    <div id="viewer">
+      <div class="row tiny" style="margin:6px 10px 0 10px;gap:6px">
+        <button id="btnViewMonoBoth" class="btn">뷰: 단일(양쪽 합성)</button>
+        <button id="btnViewMonoLeft" class="btn">뷰: 단일(좌안만)</button>
+        <button id="btnViewMonoRight" class="btn">뷰: 단일(우안만)</button>
+        <span id="imgStatus" class="hint">이미지: 좌(×) · 우(×)</span>
+      </div>
+      <div id="canvasWrap"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Fallback fused preview overlay (when popup blocked) -->
+<div id="fallbackOverlay" role="dialog" aria-modal="true">
+  <div class="inner">
+    <header>
+      <b>융합 미리보기 (인페이지)</b>
+      <span id="fallbackInfo" style="font-size:12px;opacity:.8"></span>
+      <button id="closeFallback" class="btn">닫기</button>
+    </header>
+    <canvas id="fallbackCanvas"></canvas>
+  </div>
+</div>
+
+<div id="consoleBox">
+  <h3>오류/로그</h3>
+  <pre id="consoleLog"></pre>
+</div>
+
+<script type="module">
+  // === Imports (module-safe) ===
+  import * as THREE from 'three';
+  import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+  import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+  // === DOM refs ===
+  const wrap = document.getElementById('canvasWrap');
+  const fileL = document.getElementById('fileL');
+  const fileR = document.getElementById('fileR');
+  const dropL = document.getElementById('dropL');
+  const dropR = document.getElementById('dropR');
+  const hShift = document.getElementById('hShift');
+  const hVal = document.getElementById('hVal');
+  const vShift = document.getElementById('vShift');
+  const vVal = document.getElementById('vVal');
+  const ipd = document.getElementById('ipd');
+  const ipdVal = document.getElementById('ipdVal');
+  const zoomSel = document.getElementById('zoomSel');
+  const btnToggleSBS = document.getElementById('btnToggleSBS');
+  const btnEnterVR = document.getElementById('btnEnterVR');
+  const btnAutoFuse = document.getElementById('btnAutoFuse');
+  const btnOpenFused = document.getElementById('btnOpenFused');
+  const btnRunTests = document.getElementById('btnRunTests');
+  const keyBlack = document.getElementById('keyBlack');
+  const d_popup = document.getElementById('d_popup');
+  const btnViewMonoBoth = document.getElementById('btnViewMonoBoth');
+  const btnViewMonoLeft = document.getElementById('btnViewMonoLeft');
+  const btnViewMonoRight = document.getElementById('btnViewMonoRight');
+  const imgStatus = document.getElementById('imgStatus');
+  const consoleBox = document.getElementById('consoleBox');
+  const consoleLog = document.getElementById('consoleLog');
+
+  // === THREE core ===
+  const renderer = new THREE.WebGLRenderer({ antialias:true, alpha:true, preserveDrawingBuffer:true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio||1, 2));
+  renderer.setSize(wrap.clientWidth, wrap.clientHeight);
+  renderer.xr.enabled = true; // WebXR ON before VRButton
+  wrap.appendChild(renderer.domElement);
+
+  // VRButton (module import ensures symbol exists)
+  const vrBtn = VRButton.createButton(renderer);
+  vrBtn.style.display = 'none';
+  document.body.appendChild(vrBtn);
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0b0f14);
+
+  const camera = new THREE.PerspectiveCamera(70, wrap.clientWidth/wrap.clientHeight, 0.05, 100);
+  camera.position.set(0, 1.4, 2.4);
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.target.set(0,1.2,0);
+  controls.enableDamping = true;
+
+  scene.add(new THREE.HemisphereLight(0xffffff,0x223344,0.7));
+  const d = new THREE.DirectionalLight(0xffffff,0.8); d.position.set(2,3,2); scene.add(d);
+  const grid = new THREE.GridHelper(10,20,0x38536e,0x1a2a3d); scene.add(grid);
+
+  // Eye-exclusive planes for L/R pieces
+  const planeGeo = new THREE.PlaneGeometry(1.6, 0.9);
+  const debugOutline = new THREE.MeshBasicMaterial({ color:0x00ffff, wireframe:true, transparent:true, opacity:0.18 });
+  const leftMat = new THREE.MeshBasicMaterial({ transparent:true, side:THREE.DoubleSide });
+  const rightMat = new THREE.MeshBasicMaterial({ transparent:true, side:THREE.DoubleSide });
+  const leftPlane = new THREE.Mesh(planeGeo, leftMat);
+  const rightPlane = new THREE.Mesh(planeGeo, rightMat);
+  leftPlane.position.set(0,1.2,-1.2);
+  rightPlane.position.set(0,1.2,-1.2);
+  leftPlane.layers.set(1); // LEFT eye only
+  rightPlane.layers.set(2); // RIGHT eye only
+  const leftOutline = new THREE.Mesh(planeGeo, debugOutline.clone()); leftOutline.position.copy(leftPlane.position); leftOutline.renderOrder = 999;
+  const rightOutline = new THREE.Mesh(planeGeo, debugOutline.clone()); rightOutline.position.copy(rightPlane.position); rightOutline.renderOrder = 999;
+  scene.add(leftPlane); scene.add(rightPlane); scene.add(leftOutline); scene.add(rightOutline);
+
+  // Crosshair to help fusion
+  const crossGeo = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(-0.1,1.2,-1.19), new THREE.Vector3(0.1,1.2,-1.19),
+    new THREE.Vector3(0,1.1,-1.19), new THREE.Vector3(0,1.3,-1.19)
+  ]);
+  const cross = new THREE.LineSegments(crossGeo, new THREE.LineBasicMaterial({ color:0xffffff, transparent:true, opacity:0.35 }));
+  scene.add(cross);
+
+  // Desktop side-by-side preview cameras
+  const leftCam = camera.clone();
+  const rightCam = camera.clone();
+  let sbs = false;
+
+  function updatePreviewCameras(){
+    const ipdM = parseFloat(ipd.value);
+    leftCam.position.copy(camera.position).add(new THREE.Vector3(-ipdM/2,0,0));
+    leftCam.quaternion.copy(camera.quaternion);
+    leftCam.projectionMatrix.copy(camera.projectionMatrix);
+    rightCam.position.copy(camera.position).add(new THREE.Vector3(+ipdM/2,0,0));
+    rightCam.quaternion.copy(camera.quaternion);
+    rightCam.projectionMatrix.copy(camera.projectionMatrix);
+  }
+
+  // === Utils: console logger ===
+  function showConsole(){ consoleBox.style.display='block'; }
+  function log(line){ showConsole(); consoleLog.textContent += line+'\n'; }
+  function logWarn(line){ showConsole(); consoleLog.textContent += '[WARN] '+line+'\n'; }
+  function logErr(line){ showConsole(); consoleLog.textContent += '[ERROR] '+line+'\n'; }
+
+  // === Image loading & optional black-key ===
+  function fileToImage(file){
+    return new Promise((resolve, reject)=>{
+      const r = new FileReader();
+      r.onerror = ()=>reject(new Error('File read error'));
+      r.onload = ()=>{ const img = new Image(); img.onload=()=>resolve(img); img.onerror=()=>reject(new Error('Image decode error')); img.src=r.result; };
+      r.readAsDataURL(file);
+    });
+  }
+
+  function applyBlackKeyToCanvas(img){
+    const c = document.createElement('canvas');
+    c.width = img.width; c.height = img.height; const g = c.getContext('2d');
+    g.drawImage(img,0,0);
+    if(!keyBlack.checked) return c;
+    const d = g.getImageData(0,0,c.width,c.height);
+    const a = d.data;
+    for(let i=0;i<a.length;i+=4){
+      const r=a[i], gr=a[i+1], b=a[i+2];
+      if(r<20 && gr<20 && b<20){ a[i+3]=0; }
+    }
+    g.putImageData(d,0,0);
+    return c;
+  }
+
+  async function loadToMaterial(file, mat){
+    try{
+      const img = await fileToImage(file);
+      const c = applyBlackKeyToCanvas(img);
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      mat.map = tex; mat.needsUpdate = true; mat.visible = true;
+      mat.userData = { canvas:c };
+      updateImgStatus();
+    }catch(e){ logErr('이미지 로딩 실패: '+(e?.message||e)); }
+  }
+
+  function updateImgStatus(){
+    const L = !!leftMat.userData?.canvas;
+    const R = !!rightMat.userData?.canvas;
+    imgStatus.textContent = `이미지: 좌(${L?'✓':'×'}) · 우(${R?'✓':'×'})`;
+  }
+
+  fileL.addEventListener('change', e=>{ const f=e.target.files?.[0]; if(f) loadToMaterial(f,leftMat); });
+  fileR.addEventListener('change', e=>{ const f=e.target.files?.[0]; if(f) loadToMaterial(f,rightMat); });
+
+  function wireDrop(el, cb){
+    el.addEventListener('dragover', e=>{e.preventDefault(); el.classList.add('drag');});
+    el.addEventListener('dragleave', ()=>el.classList.remove('drag'));
+    el.addEventListener('drop', e=>{
+      e.preventDefault(); el.classList.remove('drag');
+      const f = e.dataTransfer.files?.[0]; if(f) cb(f);
+    });
+  }
+  wireDrop(dropL, f=>loadToMaterial(f,leftMat));
+  wireDrop(dropR, f=>loadToMaterial(f,rightMat));
+
+  // === Shift controls ===
+  hShift.addEventListener('input', ()=>{ hVal.textContent = hShift.value; });
+  vShift.addEventListener('input', ()=>{ vVal.textContent = vShift.value; });
+  const step = (el, delta)=>{ el.value = String((parseFloat(el.value)||0)+delta); el.dispatchEvent(new Event('input')); };
+  document.getElementById('btnHMinus10').onclick = ()=>step(hShift,-10);
+  document.getElementById('btnHMinus1').onclick = ()=>step(hShift,-1);
+  document.getElementById('btnHPlus1').onclick = ()=>step(hShift,1);
+  document.getElementById('btnHPlus10').onclick = ()=>step(hShift,10);
+  document.getElementById('btnVMinus10').onclick = ()=>step(vShift,-10);
+  document.getElementById('btnVMinus1').onclick = ()=>step(vShift,-1);
+  document.getElementById('btnVPlus1').onclick = ()=>step(vShift,1);
+  document.getElementById('btnVPlus10').onclick = ()=>step(vShift,10);
+
+  function applyHorizontalShift(){
+    const px = parseFloat(hShift.value)||0;
+    const py = parseFloat(vShift.value)||0;
+    const scaleX = 0.0008; // px->world heuristic
+    const scaleY = 0.0008;
+    leftPlane.position.x = -px*scaleX/2;
+    rightPlane.position.x = +px*scaleX/2;
+    leftPlane.position.y = 1.2 - py*scaleY/2;
+    rightPlane.position.y = 1.2 + py*scaleY/2;
+  }
+
+  // === Auto Fuse (Fast, non-blocking with yields) ===
+  async function autoFuseAsync(){
+    const cL = leftMat.userData?.canvas;
+    const cR = rightMat.userData?.canvas;
+    const progress = document.getElementById('fuseProgress');
+    if(!cL || !cR){ alert('먼저 좌/우 이미지를 업로드하세요.'); return; }
+
+    const oldText = btnAutoFuse.textContent; btnAutoFuse.textContent='자동 융합 중…'; btnAutoFuse.disabled=true; progress.textContent='(준비 중)';
+    const yieldNow = ()=>new Promise(requestAnimationFrame);
+
+    const keyThresh = keyBlack.checked ? 48 : 0;
+    const W = 240; // downscale for fast coarse search
+
+    function toMaskAndSums(src){
+      const w=W, h=Math.max(60, Math.round(src.height*(W/src.width)));
+      const c=document.createElement('canvas'); c.width=w; c.height=h; const g=c.getContext('2d',{willReadFrequently:true});
+      g.drawImage(src,0,0,w,h);
+      const id=g.getImageData(0,0,w,h); const d=id.data; const mask=new Uint8Array(w*h);
+      const col=new Float32Array(w); const row=new Float32Array(h);
+      for(let y=0, p=0; y<h; y++){
+        let rs=0;
+        for(let x=0; x<w; x++, p+=4){
+          const a=d[p+3]; const r=d[p], gr=d[p+1], b=d[p+2];
+          const on=(a>10 && (r+gr+b)>keyThresh)?1:0;
+          mask[y*w+x]=on; rs+=on; col[x]+=on;
+        }
+        row[y]=rs;
+      }
+      return {w,h,mask,col,row,canvas:c};
+    }
+
+    progress.textContent='(마스크 생성)'; await yieldNow();
+    const mL = toMaskAndSums(cL);
+    const mR = toMaskAndSums(cR);
+
+    function corr1D(a,b,shift){
+      let num=0, a2=0, b2=0, cnt=0;
+      for(let x=0; x<a.length; x++){
+        const xb = x+shift; if(xb<0||xb>=b.length) continue;
+        const av=a[x], bv=b[xb]; num+=av*bv; a2+=av*av; b2+=bv*bv; cnt++;
+      }
+      if(cnt<10 || a2===0 || b2===0) return -Infinity;
+      return num/Math.sqrt(a2*b2);
+    }
+
+    progress.textContent='(수평 예측)'; await yieldNow();
+    let bestDx=0, bestDxScore=-Infinity; const HMAX=Math.min( Math.floor(W*0.5), 160 );
+    for(let dx=-HMAX; dx<=HMAX; dx++){
+      const s=corr1D(mL.col, mR.col, dx);
+      if(s>bestDxScore){ bestDxScore=s; bestDx=dx; }
+      if(dx%20===0) await yieldNow();
+    }
+
+    function corr1DRow(a,b,shift){
+      let num=0, a2=0, b2=0, cnt=0;
+      for(let y=0; y<a.length; y++){
+        const yb=y+shift; if(yb<0||yb>=b.length) continue;
+        const av=a[y], bv=b[yb]; num+=av*bv; a2+=av*av; b2+=bv*bv; cnt++;
+      }
+      if(cnt<10 || a2===0 || b2===0) return -Infinity;
+      return num/Math.sqrt(a2*b2);
+    }
+
+    progress.textContent='(수직 예측)'; await yieldNow();
+    let bestDy=0, bestDyScore=-Infinity; const VMAX=Math.min( Math.floor(mL.h*0.25), 120 );
+    for(let dy=-VMAX; dy<=VMAX; dy++){
+      const s=corr1DRow(mL.row, mR.row, dy);
+      if(s>bestDyScore){ bestDyScore=s; bestDy=dy; }
+      if(dy%20===0) await yieldNow();
+    }
+
+    progress.textContent='(정밀 탐색)'; await yieldNow();
+    function scoreXorLocal(dx,dy){
+      const w=mL.w, h=mL.h; let xor=0, overlap=0, count=0;
+      for(let y=0;y<h;y++){
+        const y2=y+dy; if(y2<0||y2>=h) continue;
+        const rowA=y*w, rowB=y2*w;
+        for(let x=0;x<w;x++){
+          const x2=x+dx; if(x2<0||x2>=w) continue;
+          const a=mL.mask[rowA+x], b=mR.mask[rowB+x2];
+          xor += (a^b); overlap += (a&b); count++;
+        }
+      }
+      if(count<500) return -1e9; return -xor + overlap*2;
+    }
+
+    let best={sc:-Infinity, dx:bestDx, dy:bestDy};
+    const RH=24, RV=16;
+    for(let dy=bestDy-RV; dy<=bestDy+RV; dy++){
+      for(let dx=bestDx-RH; dx<=bestDx+RH; dx++){
+        const s=scoreXorLocal(dx,dy);
+        if(s>best.sc) best={sc:s, dx, dy};
+      }
+      if(dy%4===0) await yieldNow();
+    }
+
+    const hx = Math.round(best.dx/2);
+    const vy = Math.round(best.dy/2);
+    hShift.value=String(hx); vShift.value=String(vy);
+    hVal.textContent=hShift.value; vVal.textContent=vShift.value;
+    applyHorizontalShift();
+
+    log(`AutoFuse(Fast) → H=${hx}px, V=${vy}px, dx=${best.dx}, dy=${best.dy}, coarse=(${bestDx},${bestDy})`);
+
+    btnAutoFuse.textContent=oldText; btnAutoFuse.disabled=false; progress.textContent='완료';
+  }
+
+  // === Fused preview (popup + fallback overlay with zoom loupe) ===
+  let fuseWin = null;
+  const fallbackOverlay = document.getElementById('fallbackOverlay');
+  const fallbackCanvas = document.getElementById('fallbackCanvas');
+  const fallbackInfo = document.getElementById('fallbackInfo');
+  const closeFallback = document.getElementById('closeFallback');
+
+  btnOpenFused.addEventListener('click', ()=>{
+    try{
+      let opened = null;
+      try { opened = window.open('', 'fusedPreview', 'width=1000,height=700'); } catch(e) { opened = null; }
+      if(!opened){ showFallbackOverlay(); return; }
+      fuseWin = opened;
+      try {
+        const doc = fuseWin.document;
+        if(!doc || !doc.body || !doc.getElementById('cv')){
+          doc.open();
+          doc.write(`<!DOCTYPE html><title>Fused Preview</title>
+            <style>body{margin:0;background:#0b0f14;color:#e6eef6;font-family:system-ui}
+            header{padding:8px 10px;background:#0f141b;border-bottom:1px solid #1b2836;display:flex;gap:10px;align-items:center}
+            canvas{display:block;width:100%;height:calc(100vh - 44px)}</style>
+            <header><b>융합 미리보기</b><span id="info" style="font-size:12px;opacity:.8"></span></header>
+            <canvas id="cv"></canvas>`);
+          doc.close();
+        }
+      } catch(e){ logWarn('팝업 초기화 실패, 인페이지로 전환: '+(e?.message||e)); showFallbackOverlay(); return; }
+      renderFusedPreview();
+    }catch(e){ logErr('팝업 열기 실패: '+(e?.message||e)); showFallbackOverlay(); }
+  });
+
+  function renderFusedPreview(){
+    try{
+      const zoom = parseFloat(zoomSel?.value||'1');
+      const draw = (ctx, w, h, infoEl)=>{
+        const cL = leftMat.userData?.canvas; const cR = rightMat.userData?.canvas;
+        const shiftPx = parseFloat(hShift.value)||0; const vpx = parseFloat(vShift.value)||0;
+        ctx.clearRect(0,0,w,h);
+        if(!cL && !cR) return;
+        if(cL){ ctx.drawImage(cL, Math.floor(w/2 - cL.width + shiftPx/2), Math.floor(h/2 - cL.height/2 + vpx/2)); }
+        if(cR){ ctx.drawImage(cR, Math.floor(w/2 - shiftPx/2), Math.floor(h/2 - cR.height/2 - vpx/2)); }
+        if(infoEl) infoEl.textContent = `수평: ${shiftPx}px, 수직: ${vpx}px, 확대: ${zoom*100}%`;
+        if(zoom>1){
+          const seamX = Math.floor(w/2), seamY = Math.floor(h/2);
+          const zw = Math.floor(200/zoom), zh = Math.floor(150/zoom);
+          const imgData = ctx.getImageData(seamX-zw, seamY-zh, zw*2, zh*2);
+          const c2 = document.createElement('canvas'); c2.width=zw*2; c2.height=zh*2; c2.getContext('2d').putImageData(imgData,0,0);
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(c2, 10, 10, c2.width*zoom, c2.height*zoom);
+          ctx.strokeStyle = '#4da6ff'; ctx.strokeRect(10.5,10.5, c2.width*zoom-1, c2.height*zoom-1);
+        }
+      };
+
+      if(fuseWin && !fuseWin.closed){
+        const doc = fuseWin.document; if(!doc) return;
+        const cv = doc.getElementById('cv'); if(!cv) return; const g = cv.getContext('2d');
+        const cL = leftMat.userData?.canvas; const cR = rightMat.userData?.canvas;
+        const w = Math.max(cL?.width||512, cR?.width||512); const h = Math.max(cL?.height||512, cR?.height||512);
+        cv.width = w; cv.height = h; const info = doc.getElementById('info');
+        draw(g, w, h, info); return;
+      }
+      // overlay fallback
+      const g = fallbackCanvas.getContext('2d');
+      const cL = leftMat.userData?.canvas; const cR = rightMat.userData?.canvas;
+      const w = Math.max(cL?.width||512, cR?.width||512); const h = Math.max(cL?.height||512, cR?.height||512);
+      fallbackCanvas.width = w; fallbackCanvas.height = h; draw(g, w, h, fallbackInfo);
+    }catch(e){ logErr('미리보기 렌더 실패: '+(e?.message||e)); }
+  }
+
+  function showFallbackOverlay(){ fallbackOverlay.style.display = 'block'; renderFusedPreview(); }
+  function hideFallbackOverlay(){ fallbackOverlay.style.display = 'none'; }
+  document.getElementById('closeFallback').addEventListener('click', hideFallbackOverlay);
+
+  // === PC SBS & view modes ===
+  let viewMode = 'monoBoth';
+  btnToggleSBS.addEventListener('click', ()=>{ sbs = !sbs; btnToggleSBS.textContent = sbs? 'PC 나란히 미리보기 끄기' : 'PC 나란히 미리보기 켜기'; });
+  btnViewMonoBoth.addEventListener('click', ()=>{ viewMode = 'monoBoth'; });
+  btnViewMonoLeft.addEventListener('click', ()=>{ viewMode = 'monoLeft'; });
+  btnViewMonoRight.addEventListener('click', ()=>{ viewMode = 'monoRight'; });
+
+  // VR enter
+  btnEnterVR.addEventListener('click', ()=>{ vrBtn.click(); });
+
+  // Slider labels
+  ipd.addEventListener('input', ()=>{ ipdVal.textContent = (+ipd.value).toFixed(3); });
+
+  // Resize
+  window.addEventListener('resize', ()=>{
+    const w = wrap.clientWidth, h = wrap.clientHeight;
+    renderer.setSize(w,h);
+    camera.aspect = w/h; camera.updateProjectionMatrix();
+    leftCam.aspect = camera.aspect; leftCam.updateProjectionMatrix();
+    rightCam.aspect = camera.aspect; rightCam.updateProjectionMatrix();
+  });
+
+  // === Diagnostics / Tests ===
+  const d_vrbtn = document.getElementById('d_vrbtn');
+  const d_webxr = document.getElementById('d_webxr');
+  const d_vr = document.getElementById('d_vr');
+  const d_layers = document.getElementById('d_layers');
+  async function runTests(){
+    tag(d_vrbtn, !!VRButton, `VRButton: ${VRButton? 'OK':'MISSING'}`);
+    const hasXR = 'xr' in navigator; tag(d_webxr, hasXR, `WebXR: ${hasXR? 'available':'not available'}`);
+    if(hasXR){ try{ const sup = await navigator.xr.isSessionSupported('immersive-vr'); tag(d_vr, sup, `immersive-vr: ${sup? 'supported':'not supported'}`);} catch{ tag(d_vr, null, 'immersive-vr: check failed'); } }
+    else { tag(d_vr, null, 'immersive-vr: unknown'); }
+    const okLayers = leftPlane.layers.mask===2 && rightPlane.layers.mask===4; tag(d_layers, okLayers, `layers L/R: ${okLayers? 'OK':'check'}`);
+    let okPopup=false, testWin=null; try{ testWin=window.open('', '', 'width=200,height=100'); okPopup=!!testWin; }catch{} if(testWin){ try{ testWin.close(); }catch{} }
+    tag(d_popup, okPopup, `popup: ${okPopup? 'allow':'blocked'}`);
+    console.assert(!!VRButton,'VRButton should be defined');
+    console.assert(renderer.xr.enabled===true,'WebXR must be enabled');
+    console.assert(okLayers,'Left must be layer 1 and Right layer 2');
+  }
+  function tag(el, state, text){ el.classList.remove('ok','warn','err'); if(state===true) el.classList.add('ok'); else if(state===false) el.classList.add('err'); else el.classList.add('warn'); el.textContent = text; }
+  document.getElementById('btnRunTests').addEventListener('click', runTests);
+  runTests();
+
+  // === Main loop ===
+  renderer.setAnimationLoop(()=>{
+    try{
+      controls.update();
+      applyHorizontalShift();
+
+      if(renderer.xr.isPresenting){
+        renderer.render(scene, camera);
+      } else if(sbs){
+        updatePreviewCameras();
+        const w = wrap.clientWidth, h = wrap.clientHeight;
+        renderer.setScissorTest(true);
+        renderer.setViewport(0,0,w/2,h); renderer.setScissor(0,0,w/2,h);
+        leftCam.layers.enableAll(); leftCam.layers.enable(1); leftCam.layers.disable(2);
+        renderer.render(scene, leftCam);
+        renderer.setViewport(w/2,0,w/2,h); renderer.setScissor(w/2,0,w/2,h);
+        rightCam.layers.enableAll(); rightCam.layers.enable(2); rightCam.layers.disable(1);
+        renderer.render(scene, rightCam);
+        renderer.setScissorTest(false);
+      } else {
+        if(viewMode==='monoLeft'){ camera.layers.disableAll(); camera.layers.enable(1); }
+        else if(viewMode==='monoRight'){ camera.layers.disableAll(); camera.layers.enable(2); }
+        else { camera.layers.enableAll(); }
+        renderer.render(scene, camera);
+      }
+
+      if((fuseWin && !fuseWin.closed) || document.getElementById('fallbackOverlay').style.display==='block'){
+        renderFusedPreview();
+      }
+    }catch(e){ logErr('루프 오류: '+(e?.message||e)); }
+  });
+</script>
+</body>
+</html>
